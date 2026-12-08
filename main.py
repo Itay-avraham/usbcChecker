@@ -3,13 +3,29 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog
-import winsound
 import serial
 import serial.tools.list_ports
+### Windows-only: winsound is not available on Linux or Mac so this prevents everything from crashing and burning and killing ###
+### your laptop (not). The beep() function will just print a bell character instead of making a sound. ###
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+
+def beep(freq, duration_ms):
+    if winsound is not None:
+        try:
+            winsound.Beep(freq, duration_ms)
+        except RuntimeError:
+            pass
+    else:
+        print("\a", end="", flush=True)
+### End of Windows-only section ###
 
 TEST_DURATION_SEC = 10 # !! CHANGE THIS TO TWEAK THE TEST TIME !!
 POLL_INTERVAL_SEC = 0.05   # about 20 checks per second
-UNPLUG_STABLE_SEC = 1    # Port must stay gone this long to count as unplugged but I am not sure what is windows' timings regarding connection loss for ports
+UNPLUG_STABLE_SEC = 1    # port must stay gone this long to count as unplugged but I am not sure what is windows' timings regarding connection loss for ports
 
 
 def get_ports():
