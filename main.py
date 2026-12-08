@@ -23,28 +23,20 @@ def beep(freq, duration_ms):
         pass
 
 
-def wait_until_unplugged(baseline):
-    """Wait until no non-baseline port is present continuously for UNPLUG_STABLE_SEC."""
-    gone_since = None
-    while True:
-        active = [dev for dev in get_ports() if dev not in baseline]
-        if not active:
-            if gone_since is None:
-                gone_since = time.time()
-            elif time.time() - gone_since >= UNPLUG_STABLE_SEC:
-                return
-        else:
-            gone_since = None
-        time.sleep(0.1)
-
-
 class CableTestApp:
-    def __init__(self, root: tk.Tk, event_queue: queue.Queue, retry_event: threading.Event = None): # Init main window
+    def __init__(
+        self,
+        root: tk.Tk,
+        event_queue: queue.Queue,
+        retry_event: threading.Event = None,
+        next_probe_event: threading.Event = None,
+    ): # Init main window
         self.root = root
         self.event_queue = event_queue # thread-safe queue shared with the background worker
         self.retry_event = retry_event if retry_event is not None else threading.Event()
+        self.next_probe_event = next_probe_event if next_probe_event is not None else threading.Event()
         self.root.title("Automated Cable Testing App")
-        self.root.geometry("460x560") # window size
+        self.root.geometry("460x620") # window size
 
         # Client Properties
         self.client_name = ""
@@ -110,23 +102,40 @@ class CableTestApp:
         self.lbl_uncertain.grid(row=2, column=2, pady=6)
 
         self.lbl_status = tk.Label(self.root, text="Waiting for probe...", font=("Segoe UI", 10), fg="#444444", wraplength=420)
-        self.lbl_status.pack(pady=12)
+        self.lbl_status.pack(pady=(12, 4))
 
-        # Retry button enabled after a probe test finishes while the probe is still connected
-        self.btn_retry = tk.Button(self.root, text="Retry Probe", width=16, state=tk.DISABLED, command=self._on_retry_clicked)
-        self.btn_retry.pack(pady=(0, 8))
+        # Persistent last test result so failure details stay visible after status changes
+        self.lbl_last_result = tk.Label(self.root, text="Last result: -", font=("Segoe UI", 10, "bold"), fg="#222222", wraplength=420)
+        self.lbl_last_result.pack(pady=(0, 10))
+
+        # Post-test action buttons: Retry currently connected probe, or acknowledge and move to next probe
+        action_bar = tk.Frame(self.root)
+        action_bar.pack(pady=(0, 8))
+
+        self.btn_retry = tk.Button(action_bar, text="Retry Probe", width=14, state=tk.DISABLED, command=self._on_retry_clicked)
+        self.btn_retry.pack(side=tk.LEFT, padx=6)
+
+        self.btn_ready = tk.Button(action_bar, text="Ready", width=14, state=tk.DISABLED, command=self._on_ready_clicked)
+        self.btn_ready.pack(side=tk.LEFT, padx=6)
 
         # !! temporary buttons to test UI counters before connecting the serial worker !!
         sim_frame = tk.LabelFrame(self.root, text="Manual Check", padx=10, pady=8)
         sim_frame.pack(padx=16, pady=8, fill=tk.X)
+        
 
         tk.Button(sim_frame, text="Manual PASS", command=lambda: self.event_queue.put(("RESULT", "PASS", "Manual PASS", "N/A", False))).pack(side=tk.LEFT, expand=True, padx=4)
         tk.Button(sim_frame, text="Manual FAIL", command=lambda: self.event_queue.put(("RESULT", "FAIL", "Manual FAIL", "N/A", False))).pack(side=tk.RIGHT, expand=True, padx=4)
 
     def _on_retry_clicked(self):
         self.btn_retry.config(state=tk.DISABLED)
+        self.btn_ready.config(state=tk.DISABLED)
         self.lbl_status.config(text="Retrying probe...")
         self.retry_event.set()
+
+    def _on_ready_clicked(self):
+        self.btn_retry.config(state=tk.DISABLED)
+        self.btn_ready.config(state=tk.DISABLED)
+        self.next_probe_event.set()
 
     def start_new_session(self):
         name = simpledialog.askstring("New Session", "Client Name:", parent=self.root)
@@ -149,6 +158,8 @@ class CableTestApp:
         self.last_probe_state = None
         self.batch_notified = False
         self.btn_retry.config(state=tk.DISABLED)
+        self.btn_ready.config(state=tk.DISABLED)
+        self.lbl_last_result.config(text="Last result: -", fg="#222222")
         self._refresh_labels("Ready. Plug in probe")
 
     def _refresh_labels(self, status_text: str):
@@ -205,7 +216,10 @@ class CableTestApp:
         if key:
             self.probe_states[key] = new_state
 
-        self._refresh_labels(f"{detail} [State: {new_state}]")
+        result_text = f"Last result: {detail} [State: {new_state}]"
+        result_color = "#1b7f37" if new_state == "PASS" else ("#b26a00" if new_state == "UNCERTAIN" else "#c62828")
+        self.lbl_last_result.config(text=result_text, fg=result_color)
+        self._refresh_labels(result_text)
 
     def _poll_events(self):
         while not self.event_queue.empty():
@@ -218,6 +232,9 @@ class CableTestApp:
                     continue
                 elif kind == "RETRY_READY":
                     self.btn_retry.config(state=tk.NORMAL if event[1] else tk.DISABLED)
+                    continue
+                elif kind == "READY_PROMPT":
+                    self.btn_ready.config(state=tk.NORMAL if event[1] else tk.DISABLED)
                     continue
                 elif kind == "RESULT":
                     _, outcome, detail, serial_id, is_retry = event
@@ -247,9 +264,15 @@ class CableTestApp:
 
 
 # Background thread watching COM ports and pushing status/result events to event_queue
-def serial_worker(event_queue: queue.Queue, retry_event: threading.Event = None):
+def serial_worker(
+    event_queue: queue.Queue,
+    retry_event: threading.Event = None,
+    next_probe_event: threading.Event = None,
+):
     if retry_event is None:
         retry_event = threading.Event()
+    if next_probe_event is None:
+        next_probe_event = threading.Event()
 
     baseline = set(get_ports().keys())
     event_queue.put(("STATUS", f"Ready (ignoring {sorted(baseline) or 'none'}). Plug in probe"))
@@ -298,49 +321,75 @@ def serial_worker(event_queue: queue.Queue, retry_event: threading.Event = None)
             event_queue.put(("RESULT", "PASS", f"PASS — stable for {TEST_DURATION_SEC}s", serial_id, is_retry))
 
         retry_event.clear()
-        event_queue.put(("RETRY_READY", True))
-        event_queue.put(("STATUS", "Unplug probe or click Retry Probe..."))
+        next_probe_event.clear()
+        event_queue.put(("READY_PROMPT", True))
 
+        # Hold here until the user clicks Retry Probe (when a port is present) or clicks Ready after unplugging
         retried = False
-        gone_since = None
+        last_present = None
         while True:
+            non_baseline = [dev for dev in get_ports() if dev not in baseline]
+            present_now = bool(non_baseline)
+
+            if present_now != last_present:
+                event_queue.put(("RETRY_READY", present_now))
+                if present_now:
+                    event_queue.put(("STATUS", f"Probe detected ({non_baseline[0]}). Click Retry Probe, or unplug and click Ready."))
+                else:
+                    event_queue.put(("STATUS", "Probe disconnected. Replug to enable Retry Probe, or click Ready for next probe."))
+                last_present = present_now
+
             if retry_event.is_set():
                 retry_event.clear()
-                event_queue.put(("RETRY_READY", False))
-                is_retry = True
-                active_port = port_name
-                active_serial = serial_id
-                retried = True
-                break
-
-            active = [dev for dev in get_ports() if dev not in baseline]
-            if not active:
-                if gone_since is None:
-                    gone_since = time.time()
-                elif time.time() - gone_since >= UNPLUG_STABLE_SEC:
+                if non_baseline:
                     event_queue.put(("RETRY_READY", False))
+                    event_queue.put(("READY_PROMPT", False))
+                    is_retry = True
+                    active_port = non_baseline[0]
+                    active_serial = serial_id
+                    retried = True
+                    break
+                else:
+                    # Port disappeared right as Retry was clicked; keep Ready enabled
+                    event_queue.put(("RETRY_READY", False))
+                    event_queue.put(("READY_PROMPT", True))
+                    event_queue.put(("STATUS", "Port dropped before retry started. Replug to Retry Probe, or click Ready."))
+                    last_present = False
+
+            if next_probe_event.is_set():
+                next_probe_event.clear()
+                if non_baseline:
+                    event_queue.put(("RETRY_READY", True))
+                    event_queue.put(("READY_PROMPT", True))
+                    event_queue.put(("STATUS", f"Probe still connected ({non_baseline[0]}). Unplug it first, then click Ready."))
+                    last_present = True
+                else:
+                    event_queue.put(("RETRY_READY", False))
+                    event_queue.put(("READY_PROMPT", False))
                     is_retry = False
                     active_port = None
                     active_serial = "N/A"
                     event_queue.put(("STATUS", "Ready. Plug in next probe"))
                     break
-            else:
-                gone_since = None
 
             time.sleep(0.1)
 
         if retried:
             continue
 
-
 def main():
     event_queue = queue.Queue()
     retry_event = threading.Event()
-    worker = threading.Thread(target=serial_worker, args=(event_queue, retry_event), daemon=True)
+    next_probe_event = threading.Event()
+    worker = threading.Thread(
+        target=serial_worker,
+        args=(event_queue, retry_event, next_probe_event),
+        daemon=True,
+    )
     worker.start()
 
     root = tk.Tk()
-    CableTestApp(root, event_queue, retry_event)
+    CableTestApp(root, event_queue, retry_event, next_probe_event)
     root.mainloop()
 
 
