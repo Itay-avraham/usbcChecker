@@ -27,3 +27,9 @@ Adjust the constants at the top of the script to match your test bench:
 2. Install dependencies (`pyserial`):
    ```bash
    pip install pyserial
+
+## Planned Hardware Extension (Motorized Rig)
+The current version relies on manual cable handling during the test window. Planned next steps include:
+* Driving a 2-DOF pan-tilt bracket (two metal-gear servos such as DS3218 or MG996R) via a microcontroller (such as a Raspberry Pi Pico 2) over serial (START / STOP commands) powered by a dedicated external 5V–6V supply with a shared ground.
+* Adding a fixed sacrificial USB-C socket on the baseplate to protect host ports from mechanical wear.
+* Validating RF readings
