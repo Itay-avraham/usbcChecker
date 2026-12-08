@@ -48,3 +48,6 @@ The current version relies on manual cable handling during the test window. Plan
 - Driving a 2-DOF pan-tilt bracket (two metal-gear servos such as DS3218 or MG996R) via a microcontroller (such as a Raspberry Pi Pico 2) over serial (`START` / `STOP` commands) powered by a dedicated external 5V–6V supply with a shared ground.
 - Adding a fixed sacrificial USB-C socket on the baseplate to protect host ports from mechanical wear.
 - Validating RF readings.
+Below is an example schematic
+<img width="2720" height="1530" alt="Sch.Draft_Rasp4" src="https://github.com/user-attachments/assets/36c6f332-41ae-4ce6-ba46-5384d7002ae9" />
+
