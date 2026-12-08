@@ -55,6 +55,7 @@ class CableTestApp:
         self._build_ui() # create visible widgets
         self.start_new_session() # on startup
         self.root.after(100, self._poll_events) # run after 100ms once main GUI finishes
+        self.batch_notified = False
 
     def _build_ui(self):
         # horizontal container at the top with 12 px horizontal and 10 px vertical padding stretching across the width (fill=tk.X)
@@ -124,6 +125,7 @@ class CableTestApp:
         self.total_given = total
         self.functioning = 0
         self.faulty = 0
+        self.batch_notified = False
         self._refresh_labels("Ready. Plug in probe")
 
     def _refresh_labels(self, status_text: str):
@@ -163,7 +165,8 @@ class CableTestApp:
                 self._refresh_labels(detail)
 
             tested = self.functioning + self.faulty
-            if self.total_given > 0 and tested >= self.total_given:
+            if self.total_given > 0 and tested >= self.total_given and not self.batch_notified:
+                self.batch_notified = True
                 messagebox.showinfo(
                     "Batch Complete",
                     f"All {self.total_given} cables tested.\nFunctioning: {self.functioning} | Faulty: {self.faulty}",
